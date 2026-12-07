@@ -14,7 +14,7 @@ import re
 ERROR = "invalid passkey ceremony"
 STAGES = ("parse", "operation", "ceremony", "handle", "backup", "ticket")
 RISKS = ("low", "medium", "high")
-LEVEL_OF = {"low": "none", "medium": "up", "high": "up"}
+LEVEL_OF = {"low": "none", "medium": "up", "high": "uv"}
 MAX_OPS = 6
 MAX_AAGUIDS = 4
 MAX_AGE_LOW = 60
@@ -127,7 +127,7 @@ def compile_policy(document):
     for name in ("require_resident", "sync_allowed"):
         if not isinstance(raw[name], bool):
             _fail()
-    age = _int(raw["max_age"], MAX_AGE_LOW, MAX_AGE_HIGH + 1)
+    age = _int(raw["max_age"], MAX_AGE_LOW, MAX_AGE_HIGH)
     return {
         "state": "parsed",
         "stage": "parse",
@@ -146,7 +146,9 @@ def resolve_level(parsed, operation):
     if parsed.get("state") != "parsed":
         return parsed
     name = _text(operation, 32, 3)
-    risk = parsed["levels"].get(name, "low")
+    risk = parsed["levels"].get(name)
+    if risk is None:
+        return _skip("operation", "operation")
     state = dict(parsed)
     state.update(
         {
@@ -175,9 +177,9 @@ def check_ceremony(levelled, auth):
         _fail()
     if aaguid not in levelled["aaguids"]:
         return _skip("ceremony", "aaguid")
-    if not flags["up"] and levelled["level"] == "none":
+    if not flags["up"]:
         return _skip("ceremony", "user_presence")
-    if levelled["level"] == "uv" and not flags["up"]:
+    if levelled["level"] == "uv" and not flags["uv"]:
         return _skip("ceremony", "user_verification")
     credential = _text(factor["credential_id"], 128, 16)
     if CRED.match(credential) is None:
@@ -215,13 +217,13 @@ def check_handle(ceremony, registered):
         return _skip("handle", "resident")
     handle = ceremony["user_handle"]
     if handle is None:
-        if record["resident"] and handle is not None:
+        if record["resident"]:
             return _skip("handle", "handle")
     else:
         text = _text(handle, 64, 8)
         if HANDLE.match(text) is None:
             _fail()
-        if text.lower() != record["user_handle"].lower():
+        if text != record["user_handle"]:
             return _skip("handle", "handle")
     state = dict(ceremony)
     state.update(
@@ -245,9 +247,9 @@ def check_backup(handled, auth):
     for name in flags:
         if not isinstance(flags[name], bool):
             _fail()
-    if flags["bs"] and flags["be"]:
+    if flags["bs"] and not flags["be"]:
         _fail()
-    if not handled["sync_allowed"] and flags["bs"]:
+    if not handled["sync_allowed"] and flags["be"]:
         return _skip("backup", "backup")
     state = dict(handled)
     state.update(
@@ -273,7 +275,7 @@ def issue_ticket(backed, identity, now):
     if NAME.match(display) is None:
         _fail()
     stamp = _int(now, 0, 2 ** 31)
-    if backed["level"] == "none":
+    if backed["level"] == "uv":
         ttl = backed["max_age"] // 2
     else:
         ttl = backed["max_age"]
